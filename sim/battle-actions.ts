@@ -143,11 +143,20 @@ export class BattleActions {
 		pokemon.abilityState = this.battle.initEffectState({ id: pokemon.ability, target: pokemon });
 		pokemon.itemState = this.battle.initEffectState({ id: pokemon.item, target: pokemon });
 		this.battle.runEvent('BeforeSwitchIn', pokemon);
-		if (sourceEffect) {
-			this.battle.add(isDrag ? 'drag' : 'switch', pokemon, pokemon.getFullDetails, `[from] ${sourceEffect}`);
-		} else {
-			this.battle.add(isDrag ? 'drag' : 'switch', pokemon, pokemon.getFullDetails);
-		}
+		// Pokefind: `Pokemon.toString()` substitutes the disguise's name into the slot identifier
+		// when Illusion is up, so `|switch|p1a: <UUID>|` names the DISGUISE, not the pokemon that
+		// actually entered the slot. The battle server keys its active-slot map off that UUID, so
+		// without this tag it maps the field slot to the wrong party member for the rest of the
+		// battle. Tag the line with the real UUID.
+		//
+		// This lives on the line rather than being looked up from the live sim afterwards on
+		// purpose: the sim resolves an entire turn before streaming any protocol, so an
+		// after-the-fact lookup reports the CURRENT occupant, which races any later switch in the
+		// same turn (e.g. a voluntary switch immediately followed by a Whirlwind-forced drag).
+		const switchTags: string[] = [];
+		if (sourceEffect) switchTags.push(`[from] ${sourceEffect}`);
+		if (this.battle.pokefindBattle && pokemon.illusion) switchTags.push(`[illusion] ${pokemon.name}`);
+		this.battle.add(isDrag ? 'drag' : 'switch', pokemon, pokemon.getFullDetails, ...switchTags);
 		if (isDrag && this.battle.gen === 2) pokemon.draggedIn = this.battle.turn;
 		pokemon.previouslySwitchedIn++;
 
