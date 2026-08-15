@@ -3188,7 +3188,12 @@ export class Battle {
 				}
 			}
 		}
-		this.addSplit(side!, secret, shared);
+		// Pokefind: the battle server consumes the raw stream, so it must see each split line
+		// exactly once — hence the empty `shared` above. Pass `undefined` rather than the empty
+		// array: `addSplit` tests truthiness, and `[]` is truthy, so it took the "has shared"
+		// branch and pushed a bare `|` (which the protocol reads as a section break) where
+		// vanilla pushes an empty line.
+		this.addSplit(side!, secret, this.pokefindBattle ? undefined : shared);
 	}
 
 	addMove(...args: (string | number | Function | AnyObject)[]) {
