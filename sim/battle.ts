@@ -2246,6 +2246,11 @@ export class Battle {
 		}
 		if (!target?.hp) return 0;
 		if (!damage) return 0;
+		// Pokefind: a raid boss is immortal (the raidboss condition). directDamage never runs the Damage event that
+		// condition answers, so Struggle recoil and the HP costs of Belly Drum, Substitute, Curse, Clangorous Soul,
+		// Fillet Away and Shed Tail took the boss's real HP - a Magikarp on Struggle fainted itself on devnet
+		// 2026-12-12, ending each raider's battle as a win while the raid counted them out.
+		if (target.volatiles['raidboss']) return 0;
 		damage = this.clampIntRange(damage, 1);
 
 		if (typeof effect === 'string' || !effect) effect = this.dex.conditions.getByID((effect || '') as ID);

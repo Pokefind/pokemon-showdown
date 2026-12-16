@@ -925,6 +925,9 @@ export class Pokemon {
 		const ppData = this.getMoveData(move);
 		if (!ppData) return 0;
 		ppData.used = true;
+		// Pokefind: a raid boss never runs out of PP. A raid runs for minutes of turns, and a boss out of PP falls
+		// back to Struggle. Still reports a deduction, so the move goes ahead instead of failing with "nopp".
+		if (this.volatiles['raidboss']) return amount || 1;
 		if (!ppData.pp) return 0;
 
 		if (!amount) amount = 1;
