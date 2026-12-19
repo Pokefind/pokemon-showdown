@@ -3505,6 +3505,11 @@ export const Moves: import('../sim/dex-moves').MoveDataTable = {
 						this.add('-hint', "Dynamaxed Pokémon are immune to Destiny Bond.");
 						return;
 					}
+					// Pokefind: a raid boss cannot be fainted; its health is the raid pool.
+					if (source.volatiles['raidboss']) {
+						this.add('-immune', source);
+						return;
+					}
 					this.add('-activate', target, 'move: Destiny Bond');
 					source.faint();
 				}

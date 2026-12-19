@@ -1612,6 +1612,8 @@ export class Pokemon {
 	 */
 	faint(source: Pokemon | null = null, effect: Effect | null = null) {
 		if (this.fainted || this.faintQueued) return 0;
+		// Pokefind: a raid boss is immortal (the raidboss condition); an effect that faints outright cannot end it.
+		if (this.volatiles['raidboss'] && this.hp > 0) return 0;
 		const d = this.hp;
 		this.hp = 0;
 		this.switchFlag = false;
@@ -1686,6 +1688,8 @@ export class Pokemon {
 	/** Sets HP, returns delta */
 	sethp(d: number) {
 		if (!this.hp) return 0;
+		// Pokefind: a raid boss's health is the raid pool (the raidboss condition), so nothing sets its HP.
+		if (this.volatiles['raidboss']) return 0;
 		d = this.battle.trunc(d);
 		if (isNaN(d)) return;
 		if (d < 1) d = 1;

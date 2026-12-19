@@ -1,3 +1,45 @@
+// Pokefind: damage that keeps coming every turn once applied to the boss. The shockwave removes it.
+const RAID_BOSS_LINGERING = ['curse', 'leechseed', 'saltcure', 'partiallytrapped'];
+// Pokefind: a raider's build-up that makes later hits stronger without being a stat stage: Defense Curl doubling
+// Rollout and Ice Ball, the Rollout and Fury Cutter chains, Stockpile's layers, Focus Energy. The shockwave removes it.
+const RAID_RAIDER_BUILDUP = ['defensecurl', 'rollout', 'furycutter', 'stockpile', 'focusenergy'];
+// Pokefind: the most one hit may count, in percent of the boss's health bar, when the set gives no raidHitCap.
+const RAID_DEFAULT_HIT_CAP = 300;
+
+// Pokefind: whether a raid boss's shockwave has anything to do - its own status, lowered stats or lingering
+// damage, or a raider's raised stats or build-up.
+function raidShockwaveTargets(boss: Pokemon) {
+	if (boss.status) return true;
+	if (raidLostItem(boss)) return true;
+	if (RAID_BOSS_LINGERING.some(id => boss.volatiles[id])) return true;
+	if (boss.foes().some(foe => RAID_RAIDER_BUILDUP.some(id => foe.volatiles[id]))) return true;
+	if (Object.values(boss.boosts).some(v => v !== 0)) return true;
+	return boss.foes().some(foe => Object.values(foe.boosts).some(v => v !== 0));
+}
+
+// Pokefind: whether the boss has used up the held item it started with (Weakness Policy, Air Balloon, a berry).
+// Nothing else can take it (raidboss onTakeItem), so a missing item is always one the boss spent.
+function raidLostItem(boss: Pokemon) {
+	const item = (boss.set as any).item;
+	return !!item && !boss.item && boss.battle.dex.items.get(item).exists;
+}
+
+// Pokefind: resets one side of a stat change for the shockwave - sign -1 clears lowered stats, 1 raised ones.
+// Each reset stat is also sent as a silent -setboost so the game's display of stat stages follows.
+function raidResetBoosts(battle: Battle, pokemon: Pokemon, source: Pokemon, sign: number) {
+	const reset: BoostID[] = [];
+	for (const stat in pokemon.boosts) {
+		const id = stat as BoostID;
+		if (pokemon.boosts[id] * sign > 0) {
+			pokemon.boosts[id] = 0;
+			reset.push(id);
+		}
+	}
+	if (!reset.length) return;
+	battle.add(sign < 0 ? '-clearnegativeboost' : '-clearpositiveboost', pokemon, source);
+	for (const id of reset) battle.add('-setboost', pokemon, id, 0, '[silent]');
+}
+
 export const Conditions: import('../sim/dex-conditions').ConditionDataTable = {
 	brn: {
 		name: 'brn',
@@ -974,8 +1016,105 @@ export const Conditions: import('../sim/dex-conditions').ConditionDataTable = {
 		name: 'raidboss',
 		noCopy: true,
 
+		// Pokefind: a raid boss cannot fall asleep. Each raider fights their own copy of the boss, so sleep
+		// would let one player attack a boss that never hits back and top the damage ranking. Same checks
+		// as Insomnia: sleep moves and Yawn fail on it, other statuses still land.
+		onSetStatus(status, target, source, effect) {
+			if (status.id !== 'slp') return;
+			if ((effect as Move)?.status) this.add('-immune', target);
+			return false;
+		},
+		onTryAddVolatile(status, target) {
+			// Perish Song also arrives through Perish Body, not only the move. Gastro Acid also arrives through
+			// Core Enforcer.
+			if (status.id === 'yawn' || status.id === 'perishsong' || status.id === 'gastroacid') {
+				this.add('-immune', target);
+				return null;
+			}
+		},
+		// Pokefind: moves that would change the boss's HP or knock it out without dealing damage, which is the only
+		// thing the raid pool counts. Pain Split set its real HP (the sim boss is otherwise immortal), Perish Song
+		// fainted it, ending that raider's battle, and an OHKO move took a whole health bar in one hit. Destiny
+		// Bond is refused in its own condition (data/moves.ts).
+		//
+		// Trick, Switcheroo and Bestow would hand the boss an item that hurts it every turn (Toxic Orb, Sticky
+		// Barb), and that damage counts towards the raid.
+		onTryHit(target, source, move) {
+			if (move.id === 'painsplit' || move.id === 'perishsong' || move.ohko
+				|| move.id === 'trick' || move.id === 'switcheroo' || move.id === 'bestow') {
+				this.add('-immune', target);
+				return null;
+			}
+		},
+		// Pokefind: the shockwave. Once the boss has a status, any stat change or has used up its held item, or the
+		// raider has any stat change, it rolls set.raidCleanseMin..raidCleanseMax turns (raid_config.json
+		// bossCleanseMinTurns/MaxTurns). Lingering damage on the boss (Curse, Leech Seed, Salt Cure, Wrap) and a
+		// raider's build-up (Defense Curl, Rollout, Fury Cutter, Stockpile, Focus Energy) start the roll too.
+		// When they are up it spends its turn on a shockwave instead of moving: its status is cured, its held item
+		// is put back, every stat change on both sides, raised or lowered, is reset, and the lingering damage and
+		// build-up are removed. Checked at the end of each turn; the roll is not restarted while one is pending. Runs ahead of
+		// paralysis and freeze so neither stops it.
+		onResidual(pokemon) {
+			const set = pokemon.set as any;
+			if (!set.raidCleanseMin || set.raidCleanseMin < 1) return;
+			if (!raidShockwaveTargets(pokemon)) {
+				delete this.effectState.shockwaveTurn;
+				return;
+			}
+			if (this.effectState.shockwaveTurn === undefined) {
+				const max = Math.max(set.raidCleanseMin, set.raidCleanseMax || set.raidCleanseMin);
+				this.effectState.shockwaveTurn = this.turn + this.random(set.raidCleanseMin, max + 1);
+			}
+		},
+		onBeforeMovePriority: 11,
+		onBeforeMove(pokemon) {
+			const at = this.effectState.shockwaveTurn;
+			if (at === undefined || this.turn < at) return;
+			delete this.effectState.shockwaveTurn;
+			if (!raidShockwaveTargets(pokemon)) return;
+
+			// The species, not pokemon.name: Pokefind names every sim Pokemon by its UUID.
+			this.add('-message', pokemon.species.name + ' let out a shockwave!');
+			if (pokemon.status) pokemon.cureStatus();
+			if (raidLostItem(pokemon)) {
+				pokemon.setItem((pokemon.set as any).item);
+				this.add('-message', pokemon.species.name + ' got its ' + pokemon.getItem().name + ' back!');
+			}
+			raidResetBoosts(this, pokemon, pokemon, -1);
+			raidResetBoosts(this, pokemon, pokemon, 1);
+			for (const id of RAID_BOSS_LINGERING) pokemon.removeVolatile(id);
+			for (const foe of pokemon.foes()) {
+				// Before the reset: Stockpile ending takes back the Defense it gave, which after a reset would leave -1.
+				for (const id of RAID_RAIDER_BUILDUP) foe.removeVolatile(id);
+				raidResetBoosts(this, foe, pokemon, 1);
+				raidResetBoosts(this, foe, pokemon, -1);
+			}
+			return false;
+		},
+
+		// Pokefind: the boss keeps its ability. Entrainment or Skill Swap could give it Truant, so it would loaf
+		// every other turn. Covers every way an ability is changed (Entrainment, Skill Swap, Simple Beam, Worry
+		// Seed, Mummy, Lingering Aroma, Wandering Spirit); only the boss's own ability may change it.
+		onSetAbility(ability, target, source, effect) {
+			if (source === target && effect?.effectType === 'Ability') return;
+			if (effect?.effectType === 'Move') this.add('-immune', target);
+			return false;
+		},
+		// Pokefind: no one else can take the boss's item (Knock Off, Thief, Covet, Corrosive Gas, Incinerate,
+		// Bug Bite, Pluck). Items the boss uses up itself do not pass through here.
+		onTakeItem(item, pokemon, source) {
+			// Knock Off takes the item without naming a source, so the Pokemon whose move is running decides too.
+			if ((source && source !== pokemon) || (this.activePokemon && this.activePokemon !== pokemon)) return false;
+		},
+
 		onDamage(damage, target, source, effect) {
 			try {
+				// One hit counts for at most raidHitCap percent of the health bar (0 = no cap). Without it a chain
+				// that doubles each turn (Defense Curl + Rollout) took more than half a Tier 5 pool in one hit,
+				// because the boss never faints to end the chain.
+				const set = target.set as any;
+				const cap = set.raidHitCap === undefined ? RAID_DEFAULT_HIT_CAP : set.raidHitCap;
+				if (cap > 0) damage = Math.min(damage, Math.floor(target.maxhp * cap / 100));
 				this.add('-raiddamage', JSON.stringify({
 					damage,
 					percent: Math.floor(damage / target.maxhp * 100),

@@ -127,6 +127,11 @@ export interface PokemonSet {
 	 * raid needs no special format and any battle can host one.
 	 */
 	raidBoss?: boolean;
+	/** Pokefind: a raid boss's shockwave comes this many turns (min to max) after a status or stat change (raidboss condition). */
+	raidCleanseMin?: number;
+	raidCleanseMax?: number;
+	/** Pokefind: the most one hit on a raid boss counts for, in percent of its health bar; 0 = no cap, unset = 300. */
+	raidHitCap?: number;
 }
 
 export const Teams = new class Teams {
