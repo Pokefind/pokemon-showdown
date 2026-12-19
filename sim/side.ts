@@ -1378,6 +1378,9 @@ export class Side {
 			return this.emitChoiceError(`Can't use item: Could not find target Pokémon "${slotArg}"`);
 		}
 
+		// Pokefind: a Pokémon that fainted with no replacement stays in its active slot (doubles).
+		const revivedOnField = target.fainted && this.active[target.position] === target;
+
 		if (!this.applyBagItem(itemId, target, moveSlotArg)) {
 			return false; // applyBagItem emits its own error
 		}
@@ -1387,6 +1390,19 @@ export class Side {
 			pokemon: this.active[index],
 			item: itemId,
 		} as ChosenAction);
+
+		// Pokefind: a Pokémon revived in its active slot is no longer auto-passed, so its slot is
+		// given an instaswitch back into the same position, as Revival Blessing does. It comes back
+		// at the start of the turn and the choice stays complete.
+		if (revivedOnField && !target.fainted) {
+			const comeBack = {choice: 'instaswitch', pokemon: target, target} as ChosenAction;
+			if (target.position < this.choice.actions.length) {
+				this.choice.actions[target.position] = comeBack;
+			} else {
+				while (this.choice.actions.length < target.position) this.choice.actions.push({choice: 'pass'} as ChosenAction);
+				this.choice.actions.push(comeBack);
+			}
+		}
 		return true;
 	}
 
